@@ -1,0 +1,210 @@
+diff --git a/src/osx/webview_webkit.mm b/src/osx/webview_webkit.mm
+index 8b038a2..9c1f4b3 100644
+--- a/src/osx/webview_webkit.mm
++++ b/src/osx/webview_webkit.mm
+@@ -29,6 +29,7 @@
+ #include "wx/private/webview.h"
+ 
+ #include "wx/filesys.h"
++#include "wx/log.h"
+ #include "wx/msgdlg.h"
+ #include "wx/mstream.h"
+ #include "wx/textdlg.h"
+@@ -276,6 +277,13 @@
+             wxLogDebug("Registering custom wxWebView handlers is not supported under macOS < 10.13");
+     }
+ 
++#if defined(__WXOSX_IPHONE__)
++    // Defaults to NO on iOS, YES on macOS. With it off a window.open() with no
++    // user activation behind it - anything driven through evaluateJavaScript -
++    // is refused silently: it returns null and raises nothing.
++    webViewConfig.preferences.javaScriptCanOpenWindowsAutomatically = YES;
++#endif
++
+     m_webView = [[WXWKWebView alloc] initWithFrame:r configuration:webViewConfig];
+     [(WXWKWebView*)m_webView setWebView:this];
+ #if defined(__WXOSX_IPHONE__)
+@@ -647,7 +655,29 @@
+     wxString js = wxString::Format("window.%s = window.webkit.messageHandlers.%s;",
+             name, name);
+     AddUserScript(js);
++
++#if defined(__WXOSX_IPHONE__)
++    // Not RunScript(js) here. wxWebView::RunScript is synchronous: it waits for
++    // the result by calling wxEventLoopBase::YieldFor, which pumps a nested
++    // CFRunLoop. This runs from a CallAfter inside a wxDialog::ShowModal loop
++    // (OrcaSlicer creates the setup wizard's webview that way), so the nested
++    // pump re-enters the modal loop and pops an autorelease pool underneath the
++    // one already in flight. That is a SIGSEGV in objc_release, and it took the
++    // app down on every launch after the first:
++    //
++    //   objc_release <- objc_autoreleasePoolPop <- CFRunLoop source0
++    //   wxCFEventLoop::DoYieldFor <- wxEventLoopBase::YieldFor
++    //   wxWebView::RunScript <- wxWebViewWebKit::AddScriptMessageHandler
++    //   WebView::CreateWebView <- GuideFrame::run <- config_wizard_startup
++    //
++    // The AddUserScript above already injects this alias at document start for
++    // every load, so the only thing the synchronous call adds is the alias in a
++    // document that is already loaded - and this is called while the webview is
++    // being built, before anything has loaded.
++#else
+     RunScript(js);
++#endif
++
+     return true;
+ }
+ 
+@@ -677,8 +707,79 @@
+ 
+ void wxWebViewWebKit::LoadURL(const wxString& url)
+ {
+-    [m_webView loadRequest:[NSURLRequest requestWithURL:
+-            [NSURL URLWithString:wxCFStringRef(url).AsNSString()]]];
++    NSURL* nsurl = [NSURL URLWithString:wxCFStringRef(url).AsNSString()];
++    NSURLRequest* request = [NSURLRequest requestWithURL:nsurl];
++
++#if defined(__WXOSX_IPHONE__)
++    // A file: page loaded with -loadRequest: gets read access to its own
++    // directory only, so a navigation to a sibling directory can be refused in
++    // silence - and OrcaSlicer's setup wizard needs exactly that hop, from
++    // web/guide/0/ (a "Loading......" splash) to web/guide/1/.
++    //
++    // -loadFileRequest:allowingReadAccessToURL: grants a directory and takes a
++    // request, so the query string survives; these URLs carry one
++    // (index.html?target=1&lang=en) and the page reads its target from it.
++    //
++    // Both paths are put through -stringByResolvingSymlinksInPath FIRST, and
++    // whatever comes out is what gets loaded and what gets granted. That method
++    // does not only follow symlinks, it also strips a leading /private - so
++    // resolving one side and not the other produced a file under
++    // /private/var/... granted read access to /var/..., which is not a prefix
++    // of it. WebKit then refused every page in the application and reported
++    // nothing: the load returns a navigation object and simply never arrives.
++    if ( [nsurl isFileURL] )
++    {
++        NSString* path = [[nsurl path] stringByResolvingSymlinksInPath];
++        if ( path != nil && [path length] > 0 )
++        {
++            NSURL* fileURL = [NSURL fileURLWithPath:path];
++            NSString* query = [nsurl query];
++            if ( query != nil && [query length] > 0 )
++            {
++                NSURLComponents* comps =
++                    [NSURLComponents componentsWithURL:fileURL
++                               resolvingAgainstBaseURL:NO];
++                comps.query = query;
++                if ( [comps URL] != nil )
++                    fileURL = [comps URL];
++            }
++
++            NSString* bundlePath =
++                [[[NSBundle mainBundle] bundlePath] stringByResolvingSymlinksInPath];
++
++            NSURL* readAccess;
++            if ( bundlePath != nil && [path hasPrefix:bundlePath] )
++                readAccess = [NSURL fileURLWithPath:bundlePath isDirectory:YES];
++            else
++                readAccess = [[fileURL URLByDeletingLastPathComponent]
++                                  URLByDeletingLastPathComponent];
++
++            NSURLRequest* fileRequest = [NSURLRequest requestWithURL:fileURL];
++
++            if ( [m_webView respondsToSelector:
++                     @selector(loadFileRequest:allowingReadAccessToURL:)] )
++            {
++                WKNavigation* nav = [m_webView loadFileRequest:fileRequest
++                                      allowingReadAccessToURL:readAccess];
++                if ( nav != nil )
++                {
++                    wxLogMessage("wx-ios webview: loadFileRequest %s (read access %s)",
++                                 wxCFStringRef::AsString([fileURL absoluteString]),
++                                 wxCFStringRef::AsString([readAccess path]));
++                    return;
++                }
++
++                wxLogMessage("wx-ios webview: loadFileRequest started nothing for %s"
++                             " - falling back to loadRequest",
++                             wxCFStringRef::AsString([fileURL absoluteString]));
++            }
++
++            request = fileRequest;
++        }
++    }
++#endif
++
++    [m_webView loadRequest:request];
+ }
+ 
+ wxString wxWebViewWebKit::GetCurrentURL() const
+@@ -1023,6 +1124,16 @@
+     if (webKitWindow){
+         NSString *url = webView.URL.absoluteString;
+ 
++#if defined(__WXOSX_IPHONE__)
++        // wx turns this into wxEVT_WEBVIEW_ERROR, which OrcaSlicer logs at
++        // trace level - invisible in a release build. A page that fails to load
++        // then looks exactly like a page that loaded and rendered nothing,
++        // which has cost this port two rounds.
++        wxLogMessage("wx-ios webview: LOAD FAILED for %s: %s",
++                     wxCFStringRef::AsString(url),
++                     wxCFStringRef::AsString([error localizedDescription]));
++#endif
++
+         wxWebViewNavigationError type;
+         wxString description = nsErrorToWxHtmlError(error, &type);
+         wxWebViewEvent event(wxEVT_WEBVIEW_ERROR,
+@@ -1046,6 +1157,16 @@
+     if (webKitWindow){
+         NSString *url = webView.URL.absoluteString;
+ 
++#if defined(__WXOSX_IPHONE__)
++        // wx turns this into wxEVT_WEBVIEW_ERROR, which OrcaSlicer logs at
++        // trace level - invisible in a release build. A page that fails to load
++        // then looks exactly like a page that loaded and rendered nothing,
++        // which has cost this port two rounds.
++        wxLogMessage("wx-ios webview: LOAD FAILED for %s: %s",
++                     wxCFStringRef::AsString(url),
++                     wxCFStringRef::AsString([error localizedDescription]));
++#endif
++
+         wxWebViewNavigationError type;
+         wxString description = nsErrorToWxHtmlError(error, &type);
+         wxWebViewEvent event(wxEVT_WEBVIEW_ERROR,
+@@ -1079,6 +1200,12 @@
+     if (webKitWindow && webKitWindow->GetEventHandler())
+         webKitWindow->GetEventHandler()->ProcessEvent(event);
+ 
++#if defined(__WXOSX_IPHONE__)
++    wxLogMessage("wx-ios webview: navigation %s: %s",
++                 event.IsAllowed() ? "ALLOW" : "CANCEL",
++                 wxCFStringRef::AsString(url));
++#endif
++
+     decisionHandler(event.IsAllowed() ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+ }
+ 
+@@ -1236,6 +1363,24 @@
+         wxWEBVIEW_NAV_ACTION_OTHER;
+ 
+ 
++#if defined(__WXOSX_IPHONE__)
++    // The app's own bundled content, and iOS has no second window for it.
++    // Otherwise this falls through to wxEVT_WEBVIEW_NEWWINDOW, which
++    // OrcaSlicer answers with wxLaunchDefaultBrowser - nothing, for file: URLs.
++    if ( [navigationAction.request.URL isFileURL] )
++    {
++        wxLogMessage("wx-ios webview: window.open of a file URL handled in place: %s",
++                     wxCFStringRef::AsString(
++                         navigationAction.request.URL.absoluteString));
++
++        if ( webKitWindow != nullptr )
++            webKitWindow->LoadURL(wxCFStringRef::AsString(
++                navigationAction.request.URL.absoluteString));
++
++        return nil;
++    }
++#endif
++
+     wxWebViewEvent newWinEvent(wxEVT_WEBVIEW_NEWWINDOW,
+                          webKitWindow->GetId(),
+                          wxCFStringRef::AsString( navigationAction.request.URL.absoluteString ),

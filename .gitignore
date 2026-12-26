@@ -1,0 +1,9 @@
+# CI build outputs / local state — never commit
+artifact/
+*.ipa
+orca/
+wx/
+ios-prefix/
+wx-prefix/
+__pycache__/
+.DS_Store

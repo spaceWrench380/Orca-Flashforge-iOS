@@ -1,0 +1,188 @@
+diff --git a/build/cmake/files.cmake b/build/cmake/files.cmake
+index c163c87..20d1691 100644
+--- a/build/cmake/files.cmake
++++ b/build/cmake/files.cmake
+@@ -1971,7 +1971,7 @@ set(OSX_COMMON_SRC
+     src/osx/checklst_osx.cpp
+     src/osx/choice_osx.cpp
+     src/osx/combobox_osx.cpp
+-    src/osx/dnd_osx.cpp
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/osx/dnd_osx.cpp>
+     src/osx/gauge_osx.cpp
+     src/osx/listbox_osx.cpp
+     src/osx/menu_osx.cpp
+@@ -1997,13 +1997,13 @@ set(OSX_COMMON_SRC
+     src/osx/carbon/fontdlgosx.mm
+     # other shared files
+     src/osx/accel.cpp
+-    src/osx/carbon/clipbrd.cpp
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/osx/carbon/clipbrd.cpp>
+     src/osx/carbon/cursor.cpp
+     src/osx/carbon/fontdlg.cpp
+     src/osx/carbon/gdiobj.cpp
+     src/osx/carbon/app.cpp
+     src/osx/carbon/control.cpp
+-    src/osx/carbon/dataobj.cpp
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/osx/carbon/dataobj.cpp>
+     src/osx/carbon/dcclient.cpp
+     src/osx/carbon/dcprint.cpp
+     src/osx/carbon/dcscreen.cpp
+@@ -2013,7 +2013,7 @@ set(OSX_COMMON_SRC
+     src/osx/carbon/mdi.cpp
+     src/osx/carbon/metafile.cpp
+     src/osx/carbon/popupwin.cpp
+-    src/osx/carbon/statbrma.cpp
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/osx/carbon/statbrma.cpp>
+     src/osx/carbon/region.cpp
+     # cocoa bridge
+     src/osx/carbon/utilscocoa.mm
+@@ -2022,9 +2022,9 @@ set(OSX_COMMON_SRC
+     src/generic/clrpickerg.cpp
+     src/generic/collpaneg.cpp
+     src/generic/colrdlgg.cpp
+-    src/generic/dirdlgg.cpp
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/generic/dirdlgg.cpp>
+     src/generic/fdrepdlg.cpp
+-    src/generic/filedlgg.cpp
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/generic/filedlgg.cpp>
+     src/generic/filepickerg.cpp
+     src/generic/fontdlgg.cpp
+     src/generic/fontpickerg.cpp
+@@ -2230,11 +2230,26 @@ set(OSX_IPHONE_SRC
+     src/osx/iphone/toolbar.mm
+     src/osx/iphone/utils.mm
+     src/osx/iphone/window.mm
++    src/osx/iphone/extra_peers.mm
++    src/osx/iphone/extra_stubs.mm
+     src/osx/sound_osx.cpp
+     src/osx/core/sound.cpp
+     src/osx/iphone/statbmp.mm
+     src/osx/iphone/menuitem.mm
+     src/osx/iphone/menu.mm
++    src/osx/statbox_osx.cpp
++    src/osx/statline_osx.cpp
++    src/osx/radiobut_osx.cpp
++    src/osx/radiobox_osx.cpp
++    src/osx/spinbutt_osx.cpp
++    src/osx/bmpbuttn_osx.cpp
++    src/generic/spinctlg.cpp
++    src/osx/iphone/filedlg.mm
++    src/osx/iphone/dirdlg.mm
++    src/common/webview.cpp
++    src/common/webviewarchivehandler.cpp
++    src/common/webviewfshandler.cpp
++    src/osx/iphone/mediactrl_stub.cpp
+ )
+ 
+ set(OSX_IPHONE_HDR
+@@ -2257,8 +2272,8 @@ set(UNIV_SRC
+     src/generic/colrdlgg.cpp
+     src/generic/dirdlgg.cpp
+     src/generic/fdrepdlg.cpp
+-    src/generic/filedlgg.cpp
+-    src/generic/filepickerg.cpp
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/generic/filedlgg.cpp>
++    $<$<NOT:$<BOOL:${IPHONE}>>:src/generic/filepickerg.cpp>
+     src/generic/fontdlgg.cpp
+     src/generic/fontpickerg.cpp
+     src/generic/listctrl.cpp
+diff --git a/include/wx/colordlg.h b/include/wx/colordlg.h
+index 264f4f7..db9b1fd 100644
+--- a/include/wx/colordlg.h
++++ b/include/wx/colordlg.h
+@@ -18,6 +18,9 @@
+ 
+ #if defined(__WXMSW__) && !defined(__WXUNIVERSAL__)
+     #include "wx/msw/colordlg.h"
++#elif defined(__WXMAC__) && defined(__WXOSX_IPHONE__)
++    #include "wx/generic/colrdlgg.h"
++    #define wxColourDialog wxGenericColourDialog
+ #elif defined(__WXMAC__) && !defined(__WXUNIVERSAL__)
+     #include "wx/osx/colordlg.h"
+ #elif defined(__WXGTK__) && !defined(__WXUNIVERSAL__)
+diff --git a/include/wx/dirdlg.h b/include/wx/dirdlg.h
+index 824a2e1..2fdbdad 100644
+--- a/include/wx/dirdlg.h
++++ b/include/wx/dirdlg.h
+@@ -117,6 +117,8 @@ protected:
+     #include "wx/msw/dirdlg.h"  // Native MSW or Qt under MSW
+ #elif defined(__WXGTK__)
+     #include "wx/gtk/dirdlg.h"  // Native GTK for gtk2.4
++#elif defined(__WXMAC__) && defined(__WXOSX_IPHONE__)
++    #include "wx/osx/iphone/dirdlg.h"
+ #elif defined(__WXMAC__)
+     #include "wx/osx/dirdlg.h"      // Native Mac
+ #elif defined(__WXX11__)
+diff --git a/include/wx/filedlg.h b/include/wx/filedlg.h
+index d3f0681..32bfdc8 100644
+--- a/include/wx/filedlg.h
++++ b/include/wx/filedlg.h
+@@ -281,6 +281,8 @@ wxSaveFileSelector(const wxString& what,
+     #include "wx/msw/filedlg.h"
+ #elif defined(__WXGTK__)
+     #include "wx/gtk/filedlg.h"     // GTK+ > 2.4 has native version
++#elif defined(__WXMAC__) && defined(__WXOSX_IPHONE__)
++    #include "wx/osx/iphone/filedlg.h"
+ #elif defined(__WXMAC__)
+     #include "wx/osx/filedlg.h"
+ #elif defined(__WXQT__)
+diff --git a/include/wx/osx/core/private.h b/include/wx/osx/core/private.h
+index 8fb3fa6..1f5e80f 100644
+--- a/include/wx/osx/core/private.h
++++ b/include/wx/osx/core/private.h
+@@ -606,7 +606,7 @@ public :
+                                     long style,
+                                     long extraStyle);
+ 
+-#if wxOSX_USE_COCOA
++#if wxOSX_USE_COCOA || wxOSX_USE_IPHONE
+     static wxWidgetImplType*    CreateComboBox( wxComboBox* wxpeer,
+                                     wxWindowMac* parent,
+                                     wxWindowID id,
+diff --git a/include/wx/osx/webviewhistoryitem_webkit.h b/include/wx/osx/webviewhistoryitem_webkit.h
+index 6a15e46..e59199f 100644
+--- a/include/wx/osx/webviewhistoryitem_webkit.h
++++ b/include/wx/osx/webviewhistoryitem_webkit.h
+@@ -11,7 +11,10 @@
+ 
+ #include "wx/defs.h"
+ 
+-#if wxUSE_WEBVIEW && wxUSE_WEBVIEW_WEBKIT && defined(__WXOSX__)
++/* Orca-iOS: the iphone port builds wxWebView backendless; this class is a
++   plain value type (no WebKit dependency), so it must exist whenever
++   wxUSE_WEBVIEW is on for OSX-family ports. */
++#if wxUSE_WEBVIEW && (wxUSE_WEBVIEW_WEBKIT || defined(__WXOSX_IPHONE__)) && defined(__WXOSX__)
+ 
+ #include "wx/osx/core/objcid.h"
+ 
+diff --git a/include/wx/statusbr.h b/include/wx/statusbr.h
+index 46d1e19..544af40 100644
+--- a/include/wx/statusbr.h
++++ b/include/wx/statusbr.h
+@@ -253,6 +253,13 @@ protected:
+     #include "wx/univ/statusbr.h"
+ #elif defined(__WXMSW__) && wxUSE_NATIVE_STATUSBAR
+     #include "wx/msw/statusbar.h"
++#elif defined(__WXMAC__) && defined(__WXOSX_IPHONE__)
++    /* Orca-iOS: wxStatusBarMac needs AppKit (wxOSXGetKeyWindow), so the iphone
++       port uses the generic statusbar exactly as the non-native ports do --
++       the alias below is what declares wxStatusBar. See 0207, which stops
++       generic/statusbr.cpp implementing it a second time. */
++    #define wxStatusBarGeneric wxStatusBar
++    #include "wx/generic/statusbr.h"
+ #elif defined(__WXMAC__)
+     #define wxStatusBarMac wxStatusBar
+     #include "wx/generic/statusbr.h"
+diff --git a/src/osx/combobox_osx.cpp b/src/osx/combobox_osx.cpp
+index 40916b5..277f13d 100644
+--- a/src/osx/combobox_osx.cpp
++++ b/src/osx/combobox_osx.cpp
+@@ -9,7 +9,7 @@
+ 
+ #include "wx/wxprec.h"
+ 
+-#if wxUSE_COMBOBOX && wxOSX_USE_COCOA
++#if wxUSE_COMBOBOX && (wxOSX_USE_COCOA || wxOSX_USE_IPHONE)
+ 
+ #include "wx/combobox.h"
+ #include "wx/osx/private.h"

@@ -1,0 +1,148 @@
+diff --git a/src/osx/iphone/nonownedwnd.mm b/src/osx/iphone/nonownedwnd.mm
+index 9bc7aa9..1720402 100644
+--- a/src/osx/iphone/nonownedwnd.mm
++++ b/src/osx/iphone/nonownedwnd.mm
+@@ -13,6 +13,7 @@
+ 
+ #include "wx/nonownedwnd.h"
+ #include "wx/frame.h"
++#include "wx/log.h"
+ #include <algorithm>
+ 
+ CGRect wxToNSRect(UIView* parent, const wxRect& r )
+@@ -139,7 +140,17 @@
+ 
+     if ( ( style & wxSTAY_ON_TOP ) )
+         level = UIWindowLevelAlert;
+-    CGRect r = CGRectMake( 0, 0, size.x, size.y) ;
++
++    // pos was dropped on the floor here: every top level window was created at
++    // the top left corner of the screen whatever the caller asked for. A dialog
++    // usually survives it, because something moves it afterwards, but a combo
++    // box drop-down is created at the position it wants and shown straight
++    // away - so it opened in the corner of the screen instead of under its
++    // control, which is indistinguishable from "the drop-down does nothing".
++    // wxDefaultPosition is -1,-1 and must not be taken literally.
++    CGRect r = CGRectMake( pos.x == wxDefaultCoord ? 0 : pos.x,
++                           pos.y == wxDefaultCoord ? 0 : pos.y,
++                           size.x, size.y) ;
+ 
+     [m_macWindow initWithFrame:r ];
+     [m_macWindow setHidden:YES];
+@@ -166,14 +177,69 @@
+ {
+ }
+ 
++// The first top level window shown is the application's main frame. Everything
++// after it - a dialog, a preferences panel, a wizard, a combo box drop-down -
++// is meant to appear *over* it, and on this port none of them did.
++//
++// Each wxTopLevelWindow becomes its own UIWindow here. A wxDialog carries
++// wxCAPTION, which lands in an empty branch in Create() and leaves the level at
++// UIWindowLevelNormal, the same as the main frame. UIKit gives no defined
++// z-order between windows at equal level, and -makeKeyWindow moves key status
++// rather than order, so a dialog was created, told to show, and never seen.
++static UIWindow* gs_mainWindow = nil;
++
+ bool wxNonOwnedWindowIPhoneImpl::Show(bool show)
+ {
++    wxNonOwnedWindow* const now = dynamic_cast<wxNonOwnedWindow*> (GetWXPeer());
++    const long style = now != NULL ? now->GetWindowStyle() : 0;
++
++    // A drop-down, a menu or a tooltip is positioned by the code that opens it,
++    // relative to the control it belongs to. Only a dialog wants centring.
++    const bool isPopup = (style & wxPOPUP_WINDOW) != 0 ||
++                         (style & wxFRAME_TOOL_WINDOW) != 0;
++
++    if ( show )
++    {
++        if ( gs_mainWindow == nil )
++        {
++            // The main frame. Left exactly as it was.
++            gs_mainWindow = m_macWindow;
++        }
++        else if ( m_macWindow != gs_mainWindow )
++        {
++            if ( !isPopup )
++            {
++                // Centre a dialog, and keep it inside the screen: a desktop
++                // layout is routinely wider than an iPad.
++                const CGRect screen = [[UIScreen mainScreen] bounds];
++                CGRect r = [m_macWindow frame];
++
++                if ( r.size.width <= 1 || r.size.width > screen.size.width )
++                    r.size.width = screen.size.width;
++                if ( r.size.height <= 1 || r.size.height > screen.size.height )
++                    r.size.height = screen.size.height;
++
++                r.origin.x = (screen.size.width - r.size.width) / 2;
++                r.origin.y = (screen.size.height - r.size.height) / 2;
++                [m_macWindow setFrame:r];
++            }
++
++            // Everything secondary goes above the main frame - a popup that
++            // stays at UIWindowLevelNormal is just as invisible as a dialog.
++            // Its geometry is left alone: a drop-down that has not been sized
++            // yet would otherwise be blown up to fill the screen by the clamp
++            // above, and an opaque full-screen popup sits on top of the 3D
++            // viewport and looks exactly like a canvas that stopped rendering.
++            [m_macWindow setWindowLevel:UIWindowLevelAlert + 1];
++        }
++    }
++
+     [m_macWindow setHidden:(show ? NO : YES)];
++
+     if ( show )
+     {
+         if ( !m_initialShowSent )
+         {
+-            wxNonOwnedWindow* now = dynamic_cast<wxNonOwnedWindow*> (GetWXPeer());
+             wxShowEvent eventShow(now->GetId(), true);
+             eventShow.SetEventObject(now);
+ 
+@@ -181,9 +247,43 @@
+ 
+             m_initialShowSent = true;
+         }
+-        //[m_macWindow orderFront: self];
+-        [m_macWindow makeKeyWindow];
++        // -makeKeyAndVisible, not -makeKeyWindow: the latter only moves key
++        // status and leaves a window that was never made visible where it was.
++        [m_macWindow makeKeyAndVisible];
++    }
++    else if ( m_macWindow != gs_mainWindow && gs_mainWindow != nil )
++    {
++        // Hand key status back, or the main frame takes no keyboard input for
++        // the rest of the session once any dialog has been opened.
++        [gs_mainWindow makeKeyWindow];
+     }
++
++    // Report every top level window that appears or disappears. A dialog that
++    // is created but ends up off screen, sized 0x0, behind the main frame, or
++    // never asked to show at all look identical from the outside - they are all
++    // just "the dialog did not come up" - and each of those four has actually
++    // happened on this port. The class name says which dialog it was, the frame
++    // and level say whether it could possibly have been seen.
++    {
++        const wxString clsName = now != NULL
++                                    ? wxString(now->GetClassInfo()->GetClassName())
++                                    : wxString("(none)");
++        const wxString label = now != NULL ? now->GetLabel() : wxString();
++        const CGRect frame = [m_macWindow frame];
++
++        wxLogMessage("wx-ios TLW %s: %s \"%s\" style=0x%lx popup=%d main=%d "
++                     "hidden=%d frame=%.0f,%.0f %.0fx%.0f level=%.0f",
++                     show ? "SHOW" : "HIDE",
++                     clsName, label,
++                     style,
++                     (int) isPopup,
++                     (int) (m_macWindow == gs_mainWindow),
++                     (int) [m_macWindow isHidden],
++                     (double) frame.origin.x, (double) frame.origin.y,
++                     (double) frame.size.width, (double) frame.size.height,
++                     (double) [m_macWindow windowLevel]);
++    }
++
+     return true;
+ }
+ 

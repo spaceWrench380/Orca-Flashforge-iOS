@@ -1,0 +1,628 @@
+name: iOS Step 3 - Full Orca GUI link-up
+
+# Builds OrcaSlicer with SLIC3R_GUI=1 and SLIC3R_OPENGL_ES=1 against the
+# step-1 dependency prefix and the step-2 wxWidgets iPhone-port install.
+# First milestone: libslic3r_gui compiles. Second: the app links. Third:
+# launch screenshot in the iPad simulator. Failures publish to ci-logs/.
+
+on:
+  workflow_dispatch:
+    inputs:
+      orca_ref:
+        required: false
+        default: "395e070a0e675fd4723f93967cefede730c482d9"
+      wx_ref:
+        required: false
+        default: "v3.3.2"
+      ios_min:
+        required: false
+        default: "17.0"
+
+permissions:
+  contents: write
+
+# Step 4 has had this from the start; step 3 did not, so dispatching it twice
+# left two simulator builds queued against a scarce macOS runner pool, the older
+# one on a stale commit. Newest wins, same as step 4.
+concurrency:
+  group: step3-gui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gui:
+    name: Orca GUI on iOS (simulator)
+    runs-on: macos-15
+    timeout-minutes: 300
+
+    env:
+      ORCA_REF: ${{ github.event.inputs.orca_ref || '395e070a0e675fd4723f93967cefede730c482d9' }}
+      WX_REF: ${{ github.event.inputs.wx_ref || 'v3.3.2' }}
+      # 26.0 and the newest Xcode, for the same reason as step4: patch 0381 uses
+      # UIGlassEffect unguarded, so an older SDK or deployment target does not
+      # compile at all.
+      IOS_MIN: ${{ github.event.inputs.ios_min || '26.0' }}
+      PREFIX: ${{ github.workspace }}/ios-prefix
+      WXPREFIX: ${{ github.workspace }}/wx-prefix
+      SDK: iphonesimulator
+
+    steps:
+      - name: Select Xcode with the iOS 26 SDK
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          NEWEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$NEWEST/Contents/Developer"
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "selected $NEWEST, iOS SDK $SDK_VER"
+          if [ "${SDK_VER%%.*}" -lt 26 ]; then
+            echo "::error::Newest Xcode here has iOS SDK $SDK_VER; Liquid Glass needs 26 or newer."
+            exit 1
+          fi
+
+      - name: "[1/8] Checkout + tools"
+        uses: actions/checkout@v4
+      - run: |
+          set -euxo pipefail
+          brew install cmake ninja automake autoconf libtool nasm texinfo
+          echo "$(brew --prefix texinfo)/bin" >> "$GITHUB_PATH"
+
+      - name: Compute cache keys from patch/overlay hashes
+        run: |
+          set -euxo pipefail
+          WXH=$({ find wx-overlay -type f | LC_ALL=C sort; cat $(find wx-overlay -type f | LC_ALL=C sort) patches/step2/*.patch; } | shasum | cut -c1-12)
+          echo "WX_KEY=ios-wxprefix-v5-$WXH" >> "$GITHUB_ENV"
+          echo "wx cache key: ios-wxprefix-$WXH"
+
+      - name: "[2/8] Fetch Orca + apply step1+step3 patches"
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/SoftFever/OrcaSlicer.git orca
+          cd orca && git checkout "$ORCA_REF"
+          shopt -s nullglob
+          for p in "$GITHUB_WORKSPACE"/patches/step1/*.patch "$GITHUB_WORKSPACE"/patches/step3/*.patch; do
+            git apply --verbose "$p"
+          done
+          mkdir -p deps_src/hidapi/ios
+          cp "$GITHUB_WORKSPACE"/ios/hid_ios_stub.c deps_src/hidapi/ios/hid.c
+          # Orca ships resources/shaders/{110,140} only; the SLIC3R_OPENGL_ES
+          # path asks for an "ES/" set that upstream has never had, so supply it.
+          cp -R "$GITHUB_WORKSPACE"/orca-overlay/. .
+          test "$(ls resources/shaders/ES | wc -l)" -eq 38
+          # The German catalogue rides in on the same overlay copy; upstream's
+          # gettext_po_to_mo target is not in `all` and nothing here builds it.
+          python3 "$GITHUB_WORKSPACE"/tools/i18n/build-de-catalog.py --check
+          test -s resources/i18n/de/OrcaSlicer.mo
+
+          # boost::filesystem::absolute(p) is absolute(p, current_path()), and
+          # the default argument is evaluated even when p is already absolute.
+          # iOS refuses getcwd() outside the sandbox working directory, so every
+          # one of these throws at run time - it has already cost this port a
+          # permanent startup crash (Preset.cpp, patch 0339) and a setup wizard
+          # stuck on "Loading......" for ever (WebGuideDialog.cpp, patch 0341),
+          # each found only after a full build and a report from a real iPad.
+          # List the rest now, in the build that is running anyway.
+          echo "=== remaining one-argument boost::filesystem::absolute() calls ==="
+          grep -rn "boost::filesystem::absolute([^,)]*)" src/ 2>/dev/null \
+            | grep -v "orca_absolute_no_cwd" | head -40 || true
+          echo "=== remaining boost::filesystem::current_path() calls ==="
+          grep -rn "current_path()" src/ 2>/dev/null | head -40 || true
+
+      - name: "[3/8] Restore deps cache (shared with step 1)"
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            orca/deps/build
+            ios-prefix
+            ~/dep-dl
+          # Keyed on what actually changes the dependency build, not on the run
+          # number. A per-run key mints a new multi-GB entry every time, and the
+          # repository cache quota is 10 GB -- two runs of each workflow were
+          # enough to evict everything by LRU, so every round paid for a full
+          # rebuild of the stack. With a stable key the second run onward hits
+          # exactly; the prefix restore-key still picks up the older
+          # run-numbered entries.
+          key: ios-deps-v1-step3-${{ hashFiles('patches/step1/*.patch') }}
+          restore-keys: |
+            ios-deps-v1-
+
+      - name: "[4/8] Top up deps (cache resume)"
+        run: |
+          set -euxo pipefail
+          cd orca/deps
+          if [ -d build ]; then
+            for d in build/dep_*-prefix; do
+              [ -d "$d" ] || continue
+              ls "$d"/src/*-stamp/*-install >/dev/null 2>&1 || rm -rf "$d"
+            done
+          fi
+          mkdir -p build && cd build
+          cmake .. -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$SDK \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 -DORCA_DEPS_GUI=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_JPEG=ON \
+            -DDESTDIR="$PREFIX" -DDEP_DOWNLOAD_DIR="$HOME/dep-dl" > /dev/null
+          WANT="dep_ZLIB dep_PNG dep_EXPAT dep_FREETYPE dep_Boost dep_TBB \
+                dep_OpenSSL dep_CURL dep_Cereal dep_Eigen dep_NLopt dep_Qhull \
+                dep_JPEG dep_GMP dep_MPFR dep_CGAL dep_Blosc dep_OpenEXR dep_OpenVDB \
+                dep_Draco dep_libnoise dep_OCCT dep_OpenCV"
+          ninja -t targets all > /tmp/t.txt
+          B=""; for t in $WANT; do grep -q "^${t}:" /tmp/t.txt && B="$B $t" || true; done
+          ninja $B
+
+      # Both workflows have been SAVING this prefix and never restoring it,
+      # so wx was rebuilt from scratch on every single run - 5-6 minutes each
+      # time, for a tree that only changes when patches/step2 or wx-overlay
+      # do. WX_KEY already hashes exactly those, so a hit is always correct.
+      #
+      # It may also matter for ccache: every Orca GUI file includes wx
+      # headers, and a restored prefix is byte-identical across runs where a
+      # rebuilt one only ought to be.
+      - name: Restore wx prefix cache
+        id: wxcache
+        uses: actions/cache/restore@v4
+        with:
+          path: wx-prefix
+          key: ${{ env.WX_KEY }}
+
+      - name: "[5/8] Build wxWidgets iPhone port"
+        if: steps.wxcache.outputs.cache-hit != 'true'
+        run: |
+          set -euxo pipefail
+          git clone --recurse-submodules https://github.com/SoftFever/Orca-deps-wxWidgets.git wx
+          cd wx && git checkout "$WX_REF" && git submodule update --init --recursive
+          shopt -s nullglob
+          for p in "$GITHUB_WORKSPACE"/patches/step2/*.patch; do git apply --verbose "$p"; done
+          cp -r "$GITHUB_WORKSPACE"/wx-overlay/include/. include/
+          cp -r "$GITHUB_WORKSPACE"/wx-overlay/src/. src/
+          mkdir -p build-ios && cd build-ios
+          cmake .. -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$SDK \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN \
+            -DIPHONE=ON -DwxBUILD_TOOLKIT=osx_iphone \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DwxBUILD_DEBUG_LEVEL=0 \
+            -DwxBUILD_SHARED=OFF -DwxBUILD_PRECOMP=OFF -DwxBUILD_SAMPLES=OFF \
+            -DwxUSE_OPENGL=ON -DwxUSE_WEBVIEW=ON -DwxUSE_XRC=OFF \
+            -DwxUSE_MEDIACTRL=OFF -DwxUSE_SECRETSTORE=OFF \
+            -DwxUSE_GRID=ON -DwxUSE_LISTCTRL=ON -DwxUSE_IMAGLIST=ON \
+            -DwxUSE_AUI=ON -DwxUSE_COMBOBOX=ON \
+            -DwxUSE_DATAOBJ=ON -DwxUSE_DRAG_AND_DROP=ON \
+            -DwxUSE_CLIPBOARD=ON -DwxUSE_TOOLTIPS=ON \
+            -DwxUSE_NANOSVG=OFF \
+            -DwxUSE_LOGWINDOW=ON \
+            -DwxUSE_LIBJPEG=sys \
+            -DJPEG_LIBRARY="$PREFIX/usr/local/lib/libjpeg.a" \
+            -DJPEG_LIBRARY_RELEASE="$PREFIX/usr/local/lib/libjpeg.a" \
+            -DJPEG_INCLUDE_DIR="$PREFIX/usr/local/include" \
+            -DCMAKE_INSTALL_PREFIX="$WXPREFIX" > /dev/null
+          ninja -k 0 > /tmp/wx-ninja.log 2>&1 || (tail -120 /tmp/wx-ninja.log && exit 1)
+          echo "MARK build-ok" | tee -a /tmp/wx-phase.log
+          ninja install > /tmp/wx-install.log 2>&1 || { echo "MARK install-FAILED" | tee -a /tmp/wx-phase.log; tail -80 /tmp/wx-install.log; exit 1; }
+          echo "MARK install-ok" | tee -a /tmp/wx-phase.log
+          # NB the JPEG_* values are pinned outright rather than found through
+          # CMAKE_PREFIX_PATH / CMAKE_FIND_ROOT_PATH_MODE_*=BOTH: opening those
+          # up lets Homebrew's macOS libjpeg into an iOS link, which is a trap
+          # this repo already fell into once (see the deps notes in HANDOFF.md).
+          # FindJPEG honours preset cache entries, and JPEG_LIBRARY_RELEASE is
+          # set too because select_library_configurations derives JPEG_LIBRARY
+          # from it in newer CMake.
+          #
+          # wx defaults its third-party libs to "builtin" on Apple, which builds
+          # libwxjpeg-3.3.a alongside the libjpeg.a the dependency stack already
+          # provides. Both end up on the OrcaSlicer link line, ld pulls
+          # jcomapi.c.o out of each, and the four jpeg_* symbols they share are
+          # duplicate-symbol errors (step-4 run 11). Point wx at the one libjpeg
+          # instead. build/cmake/lib/jpeg.cmake silently forces itself back to
+          # "builtin" when find_package(JPEG) misses, so assert rather than
+          # discover it 40 minutes later at the link.
+          test ! -f "$WXPREFIX/lib/libwxjpeg-3.3.a" || {
+            echo "wx fell back to its builtin libjpeg -- JPEG_LIBRARY/JPEG_INCLUDE_DIR did not take"
+            exit 1
+          }
+          # overlay-after-install: ship non-installed iphone headers into the prefix
+          WXINC=$(find "$WXPREFIX/include" -maxdepth 1 -name "wx-*" -type d | head -1)
+          echo "MARK wxinc=[$WXINC]" | tee -a /tmp/wx-phase.log
+          find "$WXPREFIX" -maxdepth 2 >> /tmp/wx-phase.log 2>&1 || true
+          [ -n "$WXINC" ] || WXINC="$WXPREFIX/include"
+          cp -r "$GITHUB_WORKSPACE"/wx-overlay/include/wx "$WXINC/" 2>/dev/null || true
+          # ship generic-dataview private headers (ExtraRenderers.cpp includes them
+          # under wxHAS_GENERIC_DATAVIEWCTRL) and the real webview public headers
+          # (webview is built with no backend on iOS) - neither is installed by ninja
+          mkdir -p "$WXINC/wx/generic/private"
+          echo "MARK mkdir-ok" | tee -a /tmp/wx-phase.log
+          cp -R "$GITHUB_WORKSPACE"/wx/include/wx/generic/private/. "$WXINC/wx/generic/private/"
+          echo "MARK private-ship-ok" | tee -a /tmp/wx-phase.log
+          cp "$GITHUB_WORKSPACE"/wx/include/wx/webview.h "$GITHUB_WORKSPACE"/wx/include/wx/webviewarchivehandler.h "$GITHUB_WORKSPACE"/wx/include/wx/webviewfshandler.h "$WXINC/wx/"
+          mkdir -p "$WXINC/wx/osx"
+          cp "$GITHUB_WORKSPACE"/wx/include/wx/osx/webviewhistoryitem_webkit.h "$WXINC/wx/osx/"
+          # ship the whole wx/private tree: Orca includes wx/private/jsscriptwrapper.h
+          # (Widgets/WebView.cpp) and wx/private/markupparser.h; only some of these
+          # are installed by ninja
+          mkdir -p "$WXINC/wx/private"
+          cp -R "$GITHUB_WORKSPACE"/wx/include/wx/private/. "$WXINC/wx/private/"
+          echo "MARK webview-ship-ok" | tee -a /tmp/wx-phase.log
+          ls -la "$WXINC/wx/webview.h" "$WXINC/wx/osx/webviewhistoryitem_webkit.h" "$WXINC/wx/generic/private/markuptext.h"
+          echo "MARK ship-verified" | tee -a /tmp/wx-phase.log
+
+      - name: Save wx prefix cache (for fast workflow)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: wx-prefix
+          key: ${{ env.WX_KEY }}
+
+      - name: Save deps prefix cache (for fast workflow)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ios-prefix
+          key: ios-prefixonly-v1
+
+      - name: Set up ccache
+        run: |
+          brew install ccache || true
+          ccache --version | head -1
+          echo "CCACHE_DIR=$HOME/.ccache-step3" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESS=1" >> "$GITHUB_ENV"
+          # Cheap compression: the runner has 3 cores and they are all wanted
+          # for compiling, not for zstd.
+          echo "CCACHE_COMPRESSLEVEL=1" >> "$GITHUB_ENV"
+          # 650 Orca translation units do not fit in 1.5G, and an undersized
+          # cache evicts the objects it is about to be asked for again.
+          echo "CCACHE_MAXSIZE=3G" >> "$GITHUB_ENV"
+          # The build tree path is stable on the runner, but BASEDIR rewrites
+          # absolute paths anyway and NOHASHDIR keeps the object's own directory
+          # out of the hash - both are what make a hit survive across runs.
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "CCACHE_NOHASHDIR=1" >> "$GITHUB_ENV"
+          # iOS cross-compiles embed the SDK path; slop keeps cache hits across
+          # runner image updates that only move the SDK. system_headers stops
+          # the whole SDK being hashed into every single object.
+                    # NOTE: no `system_headers`. It was here as a speed measure - "so the
+          # SDK does not get hashed into every object" - and it silently turned
+          # off cache invalidation for OrcaSlicer's OWN headers. Orca's root
+          # CMakeLists.txt does:
+          #
+          #     set(LIBDIR ${CMAKE_CURRENT_SOURCE_DIR}/src)
+          #     include_directories(SYSTEM ${LIBDIR})
+          #
+          # so `#include "slic3r/GUI/GUI_App.hpp"` resolves through -isystem and
+          # every project header IS a system header as far as ccache is
+          # concerned. With this sloppiness set, editing a header changed
+          # nothing about any cache key: only translation units whose own .cpp
+          # changed were recompiled, and everything else was served from cache
+          # still compiled against the OLD header. Mixed layouts in one binary.
+          #
+          # That is not theoretical. Adding one member to GUI_App shifted
+          # app_config's offset, PresetUpdater.cpp.o came back from the cache
+          # with the old offset, and the app SIGSEGVd at launch inside
+          # AppConfig::version_check_url - three device round trips away from
+          # the change that caused it. Hashing the SDK is the cheaper problem.
+          echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime,locale" >> "$GITHUB_ENV"
+          # 11.9% hit rate (run 69: 563 misses of 639) is why a one-file
+          # change still costs a full rebuild. The cache is a quarter full, so
+          # it is not eviction, and the sloppiness list above already covers
+          # mtimes and system headers. Log the per-object miss reason.
+          echo "CCACHE_LOGFILE=$HOME/ccache-step3.log" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache-step3
+          key: ccache-step3-v2-${{ github.run_id }}
+          restore-keys: |
+            ccache-step3-v2-
+
+      - name: "[6/8] Configure Orca GUI build"
+        run: |
+          set -euxo pipefail
+          cd orca && mkdir -p build && cd build
+          cmake .. -G Ninja \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$SDK \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$IOS_MIN \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DSLIC3R_GUI=1 -DSLIC3R_OPENGL_ES=1 -DSLIC3R_STATIC=1 \
+            -DCMAKE_PREFIX_PATH="$PREFIX/usr/local;$WXPREFIX" \
+            -DCMAKE_FIND_ROOT_PATH="$PREFIX/usr/local;$WXPREFIX" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DJPEG_LIBRARY="$PREFIX/usr/local/lib/libjpeg.a" \
+            -DJPEG_INCLUDE_DIR="$PREFIX/usr/local/include" \
+            -DCMAKE_BUILD_TYPE=Release 2>&1 | tee /tmp/step3-configure.log
+
+      - name: "[7/8] Build + link OrcaSlicer app (milestone 2)"
+        run: |
+          set -euxo pipefail
+          cd orca/build
+          # Milestone 1 (compile): libslic3r_gui must stay green with the new
+          # iOS platform stubs. Then milestone 2 (link): the OrcaSlicer
+          # executable. Both logs land in step3-ninja.log for the summary.
+          ccache -z >/dev/null 2>&1 || true
+          ninja -k 0 libslic3r_gui 2>&1 | tee /tmp/step3-ninja.log
+          ninja -k 0 OrcaSlicer 2>&1 | tee -a /tmp/step3-ninja.log
+          # This run is what fills the cache the fast workflow lives on, so its
+          # stats are worth having on the record.
+          { ccache -s -v 2>/dev/null || ccache -s; } | tee /tmp/ccache-stats.txt
+
+      # ccache is the difference between a five-minute iteration and an
+      # hour, so its numbers must be visible on a SUCCESSFUL run - the
+      # ci-logs publisher below is if: failure(), which is exactly why
+      # run 37 produced no report at all. Straight to the job log.
+      - name: "ccache report"
+        if: always()
+        run: |
+          set +e
+          echo "=== ccache -s ==="
+          ccache -s
+          LOG="$HOME/ccache-step3.log"
+          if [ -f "$LOG" ]; then
+            echo "=== miss reasons, ranked ==="
+            grep -oE "Result: .*" "$LOG" | sort | uniq -c | sort -rn | head -20
+            echo "=== a miss in context ==="
+            grep -B8 "Result: cache_miss" "$LOG" | head -40
+            # ccache keys the manifest on the command line, so a flag added to
+            # the Orca build - which is what -DwxBUILD_DEBUG_LEVEL=0 did in run
+            # 70 - misses every single object exactly once and looks identical
+            # to a broken cache. Print the line so the next run can diff it.
+            echo "=== first compile command line ==="
+            grep -m1 -A1 "Command line:" "$LOG"
+          else
+            echo "no ccache log at $LOG"
+          fi
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache-step3
+          key: ccache-step3-v2-${{ github.run_id }}
+
+      - name: "[7b/8] Launch in iPad simulator + screenshot (milestone 3)"
+        id: launch
+        run: |
+          set -uxo pipefail
+          BIN=""
+          [ -f orca/build/src/OrcaSlicer.app/OrcaSlicer ] && BIN=orca/build/src/OrcaSlicer.app/OrcaSlicer
+          if [ -z "$BIN" ]; then
+            while IFS= read -r f; do
+              file "$f" | grep -q "Mach-O 64-bit executable" && { BIN="$f"; break; }
+            done < <(find orca/build/src -maxdepth 2 -type f -perm -111 | sort)
+          fi
+          [ -n "$BIN" ] || { echo "no linked executable yet - skipping launch"; exit 0; }
+          echo "executable: $BIN"
+
+          APP=sim/OrcaSlicer.app
+          rm -rf sim && mkdir -p "$APP"
+          cp "$BIN" "$APP/OrcaSlicer"
+          # Info.plist first, resources second. simctl reads the plist to get the
+          # bundle id, and resources is the biggest thing on the disk - if space
+          # runs out mid-copy, a plist written afterwards ends up empty and the
+          # install fails with the useless "Missing bundle ID".
+          cat > "$APP/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>OrcaSlicer</string>
+            <key>CFBundleIdentifier</key><string>org.orca-ios.orcaslicer</string>
+            <key>CFBundleName</key><string>OrcaSlicer</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>CFBundleShortVersionString</key><string>1.0</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>MinimumOSVersion</key><string>${IOS_MIN}</string>
+            <key>LSRequiresIPhoneOS</key><true/>
+            <key>UIDeviceFamily</key><array><integer>2</integer></array>
+            <key>UILaunchScreen</key><dict/>
+            <!-- iOS 14+ blocks every local-network connection until the user
+                 agrees. Without this key the native Bambu LAN backend cannot reach
+                 the printer at all, and the failure is silent. -->
+            <key>NSLocalNetworkUsageDescription</key>
+            <string>OrcaSlicer talks to 3D printers on your local network.</string>
+            <key>NSBonjourServices</key><array><string>_bambulab._tcp</string></array>
+            <key>NSAppTransportSecurity</key><dict>
+              <key>NSAllowsLocalNetworking</key><true/>
+            </dict>
+            <key>UIRequiresFullScreen</key><true/>
+            <!-- Genuinely full screen. UIRequiresFullScreen alone only stops
+                 Split View and Slide Over; the status bar still takes a strip
+                 off the top and wx's CreateContentView lays the root view out
+                 inside -applicationFrame, which excludes it. Hiding the status
+                 bar gives that strip back and makes applicationFrame the whole
+                 display. UIViewControllerBasedStatusBarAppearance must be false
+                 or UIKit asks the view controller instead and ignores the key
+                 above - wx's controller does not override it, so the default
+                 (visible) would win. -->
+            <key>UIStatusBarHidden</key><true/>
+            <key>UIViewControllerBasedStatusBarAppearance</key><false/>
+          </dict></plist>
+          PLIST
+          # The app icon, same as step 4 but compiled for the simulator so the
+          # home-screen screenshot this job takes actually shows it. See
+          # tools/ci/make-ios-icons.py for why none of Orca's own icon files can
+          # be used as-is.
+          python3 "$GITHUB_WORKSPACE/tools/ci/make-ios-icons.py" \
+            orca/resources/images/OrcaSlicer_192px.png icons.xcassets
+          xcrun actool icons.xcassets \
+            --compile "$APP" \
+            --platform iphonesimulator \
+            --minimum-deployment-target "$IOS_MIN" \
+            --target-device ipad --target-device iphone \
+            --app-icon AppIcon \
+            --output-partial-info-plist icon-partial.plist
+          python3 - "$APP/Info.plist" icon-partial.plist <<'MERGE'
+          import plistlib, sys
+          main_path, part_path = sys.argv[1], sys.argv[2]
+          with open(main_path, 'rb') as fh: main = plistlib.load(fh)
+          with open(part_path, 'rb') as fh: part = plistlib.load(fh)
+          main.update(part)
+          with open(main_path, 'wb') as fh: plistlib.dump(main, fh)
+          print("merged icon keys:", sorted(part))
+          MERGE
+          test -f "$APP/Assets.car" || { echo "::error::actool produced no Assets.car"; exit 1; }
+
+          # installd reads Info.plist through CFBundle and wants it in BINARY
+          # plist format. A hand-written XML one parses fine with every other
+          # tool -- plutil, plistlib, CFPropertyList -- and is then rejected at
+          # install time with "Failed to get bundle ID ... Missing bundle ID",
+          # which reads like the key is absent rather than the encoding wrong.
+          # Xcode always emits binary, so a normal app never hits this.
+          # Reproduced in the simulator (step-3 run 61) installing straight from
+          # a directory, which ruled out zip ordering, payload size and AFC.
+          plutil -convert binary1 "$APP/Info.plist"
+          plutil -lint "$APP/Info.plist"
+
+          cp -R orca/resources "$APP/orca-resources"
+          # A top-level "resources" directory is "Resources" on a case-insensitive
+          # filesystem, and CFBundle then reads the flat bundle as an old-style
+          # one whose Info.plist lives inside it - the installer reports the
+          # useless "Missing bundle ID". Proved by ios-sim-probe.yml round 3.
+          if [ -e "$APP/resources" ] || [ -e "$APP/Resources" ]; then
+            echo "::error::$APP has a top-level resources directory; installers will reject it"
+            exit 1
+          fi
+
+          # Prove the bundle is installable before handing it to simctl, so a
+          # failure names the actual cause instead of "Missing bundle ID".
+          { df -h /Users/runner 2>/dev/null || df -h .; echo; ls -la "$APP"; echo;
+            echo "--- Info.plist as written ---"; cat "$APP/Info.plist"; } | tee /tmp/bundle-check.log
+          python3 - "$APP/Info.plist" <<'VERIFY'
+          import plistlib, sys
+          path = sys.argv[1]
+          raw = open(path, 'rb').read()
+          if not raw:
+              sys.exit('Info.plist is EMPTY (disk full while writing?)')
+          d = plistlib.loads(raw)
+          missing = [k for k in ('CFBundleIdentifier', 'CFBundleExecutable') if not d.get(k)]
+          if missing:
+              sys.exit('Info.plist lacks %s' % missing)
+          print('Info.plist ok: %s / %s' % (d['CFBundleIdentifier'], d['CFBundleExecutable']))
+          VERIFY
+          test -x "$APP/OrcaSlicer" || { echo "::error::$APP/OrcaSlicer missing or not executable"; exit 1; }
+
+          mkdir -p artifact
+          bash "$GITHUB_WORKSPACE/tools/ci/sim-launch-verify.sh" \
+            "$APP" org.orca-ios.orcaslicer "$PWD/artifact"
+
+      # The built simulator bundle, so the launch/drive loop does not have to pay
+      # for a 65-minute Orca compile every time the harness itself changes.
+      # ios-sim-drive.yml takes this artifact and does nothing but run the app.
+      - name: "Upload the simulator app bundle"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orca-sim-app
+          path: sim/
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: "Collect simulator crash reports"
+        if: always()
+        run: |
+          set -ux
+          mkdir -p artifact
+          for d in "$HOME/Library/Logs/DiagnosticReports"; do
+            [ -d "$d" ] && find "$d" -name "OrcaSlicer*" -exec cp {} artifact/ \; 2>/dev/null
+          done
+          if [ -n "${UDID:-}" ]; then
+            xcrun simctl spawn "$UDID" log show --last 5m \
+              --predicate 'process == "OrcaSlicer"' > artifact/sim-oslog.txt 2>&1 || true
+          fi
+          ls -la artifact/ || true
+
+      - name: "Upload launch artifacts"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orca-ios-step3-launch
+          path: artifact/
+          if-no-files-found: ignore
+
+      - name: "[8/8] Save caches + upload logs artifact"
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            orca/deps/build
+            ios-prefix
+            ~/dep-dl
+          # Same key as the restore: when it already exists the save is skipped
+          # with a warning instead of adding another entry.
+          key: ios-deps-v1-step3-${{ hashFiles('patches/step1/*.patch') }}
+
+      # Runs on success too: once the link is green the interesting failure is a
+      # runtime one, and a crashed app still lets the job report success. Actions
+      # artifact downloads are not reachable from the dev environment, so the
+      # launch console, the crash report and the screenshot have to land in the
+      # repo to be readable at all.
+      - name: "Publish logs to repo (ci-logs/)"
+        if: always()
+        run: |
+          set -ux
+          D="ci-logs/step3-run-${GITHUB_RUN_NUMBER}"
+          mkdir -p "$D"
+          # Why ccache missed, ranked. One line per distinct reason is
+          # enough to tell "input changed" from "cache never consulted".
+          if [ -f "$HOME/ccache-step3.log" ]; then
+            {
+              grep -oE "Result: .*" "$HOME/ccache-step3.log" | sort | uniq -c | sort -rn | head -20
+              echo "--- sample miss context ---"
+              grep -B6 "Result: cache_miss" "$HOME/ccache-step3.log" | head -60
+              echo "--- first compile command line (diff this against the previous run) ---"
+              grep -m1 -A1 "Command line:" "$HOME/ccache-step3.log"
+            } > "$D/ccache-miss-reasons.txt" 2>&1 || true
+          fi
+          for f in /tmp/step3-configure.log; do
+            [ -f "$f" ] && tail -c 40000 "$f" > "$D/$(basename "$f")"
+          done
+          for f in /tmp/wx-phase.log /tmp/wx-install.log /tmp/bundle-check.log /tmp/ccache-stats.txt \
+                   artifact/sim-launch.log artifact/sim-install.log \
+                   artifact/launch-verdict.txt artifact/screenshot-stats.txt \
+                   artifact/orca-app-log.txt artifact/crash-reports.txt \
+                   artifact/orca-startup-error.txt artifact/app-container-listing.txt \
+                   artifact/alive-methods.txt artifact/drive-log.txt; do
+            [ -f "$f" ] && tail -c 20000 "$f" > "$D/$(basename "$f")"
+          done
+          cp artifact/*.png "$D/" 2>/dev/null || true
+          [ -f artifact/sim-oslog.txt ] && tail -c 60000 artifact/sim-oslog.txt > "$D/sim-oslog.txt"
+          # simulator crash reports name the failing frame, which is the fastest
+          # route from "it aborted" to the offending call. sim-launch-verify.sh
+          # already collected them from every directory a simulated crash can
+          # land in and copied them next to the verdict; take them from there.
+          cp artifact/OrcaSlicer*.ips artifact/OrcaSlicer*.crash "$D/" 2>/dev/null || true
+          for f in /tmp/step3-ninja.log /tmp/wx-ninja.log; do
+            [ -f "$f" ] && grep -n -B3 -A60 -E "FAILED:|error:|Error [0-9]|Undefined symbols|ld: |symbol\(s\) not found|clang: error" "$f" | head -c 500000 > "$D/$(basename "$f" .log)-errors.log"
+          done
+          # -k0 summary: full map of remaining compile + link errors
+          # Verbatim tail as well as the grep excerpt. A failing link prints one
+          # enormous command line, which swallows the -A context before the
+          # actual ld diagnosis is reached -- step-4 run 17 failed with neither
+          # undefined nor duplicate symbols and the reason was simply not in
+          # the captured excerpt.
+          [ -f /tmp/step3-ninja.log ] && tail -n 200 /tmp/step3-ninja.log > "$D/step3-ninja-tail.log"
+          if [ -f /tmp/step3-ninja.log ]; then
+            {
+              echo "=== FAILED targets ==="
+              grep "FAILED:" /tmp/step3-ninja.log | sed -E "s#.*CMakeFiles/[^/]+\\.dir/##; s#\\.o .*##" | sort -u
+              echo; echo "=== undefined symbols (linker) ==="
+              # ld64 prints:  "  \"symbol\", referenced from:"
+              grep -oE '"[^"]+", referenced from' /tmp/step3-ninja.log | sed -E 's/, referenced from//' | sort -u
+              echo; echo "=== compile error signatures (deduped) ==="
+              grep -oE "(unknown type name '[^']+'|use of undeclared identifier '[^']+'|unknown class name '[^']+'|no member named '[^']+'|no type named '[^']+'|no matching [a-z ]+ for call to '[^']+'|'[A-Za-z0-9_/.]+' file not found|marked 'override' but does not override|only virtual member functions can be marked 'override'|base class has incomplete type|cannot initialize [a-z ]+ (parameter|object))" /tmp/step3-ninja.log | sort | uniq -c | sort -rn
+              echo; echo "total FAILED: $(grep -c FAILED: /tmp/step3-ninja.log)"
+              echo "undefined symbol count: $(grep -cE '"[^"]+", referenced from' /tmp/step3-ninja.log)"
+            } > "$D/SUMMARY.txt"
+          fi
+          git config user.name "ci-bot" && git config user.email "ci@users.noreply.github.com"
+          git add -A ci-logs || true
+          git commit -m "step3 ci logs run ${GITHUB_RUN_NUMBER}" || exit 0
+          for i in 1 2 3; do
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}" && break
+            sleep 5
+          done

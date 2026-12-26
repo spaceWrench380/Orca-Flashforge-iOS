@@ -1,0 +1,247 @@
+diff --git a/include/wx/chkconf.h b/include/wx/chkconf.h
+index 55d7045..b8e9ade 100644
+--- a/include/wx/chkconf.h
++++ b/include/wx/chkconf.h
+@@ -2270,9 +2270,12 @@
+ #   endif
+ #endif /* wxUSE_TREELISTCTRL */
+ 
++/* Orca-iOS: the iphone port intentionally builds wxWebView with no backend
++   (wxWebView::New returns NULL until the step-5 WKWebView backend lands),
++   so the at-least-one-backend requirement is waived there. */
+ #if wxUSE_WEBVIEW && !(wxUSE_WEBVIEW_WEBKIT || wxUSE_WEBVIEW_WEBKIT2 || \
+                        wxUSE_WEBVIEW_IE || wxUSE_WEBVIEW_EDGE || \
+-                       wxUSE_WEBVIEW_CHROMIUM)
++                       wxUSE_WEBVIEW_CHROMIUM) && !defined(__WXOSX_IPHONE__)
+ #   ifdef wxABORT_ON_CONFIG_ERROR
+ #       error "wxUSE_WEBVIEW requires at least one backend"
+ #   else
+diff --git a/include/wx/osx/iphone/chkconf.h b/include/wx/osx/iphone/chkconf.h
+index aea925c..95c0912 100644
+--- a/include/wx/osx/iphone/chkconf.h
++++ b/include/wx/osx/iphone/chkconf.h
+@@ -52,7 +52,7 @@
+ 
+ #if wxUSE_DRAG_AND_DROP
+ #undef wxUSE_DRAG_AND_DROP
+-#define wxUSE_DRAG_AND_DROP 0
++#define wxUSE_DRAG_AND_DROP 1
+ #endif
+ 
+ #if wxUSE_TASKBARICON
+@@ -62,12 +62,12 @@
+ 
+ #if wxUSE_TOOLTIPS
+ #undef wxUSE_TOOLTIPS
+-#define wxUSE_TOOLTIPS 0
++#define wxUSE_TOOLTIPS 1
+ #endif
+ 
+ #if wxUSE_DRAG_AND_DROP
+ #undef wxUSE_DRAG_AND_DROP
+-#define wxUSE_DRAG_AND_DROP 0
++#define wxUSE_DRAG_AND_DROP 1
+ #endif
+ 
+ #if wxUSE_TASKBARICON
+@@ -84,7 +84,7 @@
+ 
+ #if wxUSE_COMBOBOX
+ #undef wxUSE_COMBOBOX
+-#define wxUSE_COMBOBOX 0
++#define wxUSE_COMBOBOX 1
+ #endif
+ 
+ #ifndef __WXUNIVERSAL__
+@@ -103,15 +103,15 @@
+ #undef wxUSE_TOGGLEBTN
+ 
+ 
+-#define wxUSE_STATUSBAR 0
++#define wxUSE_STATUSBAR 1
+ #define wxUSE_NATIVE_STATUSBAR 0
+ #define wxUSE_ABOUTDLG 0
+-#define wxUSE_STATLINE 0
+-#define wxUSE_COLLPANE 0
+-#define wxUSE_STATBOX 0
+-#define wxUSE_RADIOBTN 0
+-#define wxUSE_RADIOBOX 0
+-#define wxUSE_TOGGLEBTN 0
++#define wxUSE_STATLINE 1
++#define wxUSE_COLLPANE 1
++#define wxUSE_STATBOX 1
++#define wxUSE_RADIOBTN 1
++#define wxUSE_RADIOBOX 1
++#define wxUSE_TOGGLEBTN 1
+ 
+ #undef wxUSE_RICHTEXT
+ #define wxUSE_RICHTEXT 0
+@@ -145,30 +145,32 @@
+ 
+ #define wxUSE_ACTIVITYINDICATOR 0
+ #define wxUSE_ADDREMOVECTRL 0
+-#define wxUSE_ANIMATIONCTRL 0
++#define wxUSE_ANIMATIONCTRL 1
+ #define wxUSE_CALENDARCTRL 0
+-#define wxUSE_COMBOCTRL 0
+-#define wxUSE_ODCOMBOBOX 0
+-#define wxUSE_BITMAPCOMBOBOX 0
+-#define wxUSE_BMPBUTTON 0
+-#define wxUSE_CHECKLISTBOX 0
+-#define wxUSE_GRID 0
+-#define wxUSE_LISTCTRL 0
+-#define wxUSE_SPINBTN 0
+-#define wxUSE_SPINCTRL 0
++#define wxUSE_COMBOCTRL 1
++#define wxUSE_ODCOMBOBOX 1
++#define wxUSE_BITMAPCOMBOBOX 1
++#define wxUSE_BMPBUTTON 1
++#define wxUSE_CHECKLISTBOX 1
++#define wxUSE_GRID 1
++#define wxUSE_LISTCTRL 1
++#undef wxUSE_IMAGLIST
++#define wxUSE_IMAGLIST 1
++#define wxUSE_SPINBTN 1
++#define wxUSE_SPINCTRL 1
+ #define wxUSE_DATEPICKCTRL 0
+ #define wxUSE_EDITABLELISTBOX 0
+-#define wxUSE_FILEPICKERCTRL 0
++#define wxUSE_FILEPICKERCTRL 1
+ #define wxUSE_DIRPICKERCTRL 0
+ #define wxUSE_FILECTRL 0
+-#define wxUSE_COLOURPICKERCTRL 0
++#define wxUSE_COLOURPICKERCTRL 1
+ #define wxUSE_FONTPICKERCTRL 0
+ #define wxUSE_DEBUGREPORT 0
+-#define wxUSE_HYPERLINKCTRL 0
++#define wxUSE_HYPERLINKCTRL 1
+ #define wxUSE_STC 0
+-#define wxUSE_AUI 0
+-#define wxUSE_BUSYINFO 0
+-#define wxUSE_SEARCHCTRL 0
++#define wxUSE_AUI 1
++#define wxUSE_BUSYINFO 1
++#define wxUSE_SEARCHCTRL 1
+ 
+ #undef wxUSE_LOGWINDOW
+ #undef wxUSE_LOG_DIALOG
+@@ -193,21 +195,21 @@
+ #undef wxUSE_REARRANGECTRL
+ #undef wxUSE_NATIVE_DATAVIEWCTRL
+ 
+-#define wxUSE_LOGWINDOW 0
++#define wxUSE_LOGWINDOW 1
+ #define wxUSE_LOG_DIALOG 0
+ #define wxUSE_LISTBOOK 0
+ #define wxUSE_CHOICEBOOK 0
+ #define wxUSE_TREEBOOK 0
+ #define wxUSE_TOOLBOOK 0
+-#define wxUSE_CHOICEDLG 0
++#define wxUSE_CHOICEDLG 1
+ #define wxUSE_HELP 0
+-#define wxUSE_PROGRESSDLG 0
++#define wxUSE_PROGRESSDLG 1
+ #define  wxUSE_FONTDLG 0
+-#define wxUSE_FILEDLG 0
+-#define wxUSE_CHOICEDLG 0
+-#define wxUSE_NUMBERDLG 0
+-#define wxUSE_TEXTDLG 0
+-#define wxUSE_DIRDLG 0
++#define wxUSE_FILEDLG 1
++#define wxUSE_CHOICEDLG 1
++#define wxUSE_NUMBERDLG 1
++#define wxUSE_TEXTDLG 1
++#define wxUSE_DIRDLG 1
+ #define wxUSE_STARTUP_TIPS 0
+ #define wxUSE_WIZARDDLG 0
+ #define wxUSE_TOOLBAR_NATIVE 0
+@@ -243,7 +245,7 @@
+ 
+ #if wxUSE_MENUBAR
+ #undef wxUSE_MENUBAR
+-#define wxUSE_MENUBAR 0
++#define wxUSE_MENUBAR 1
+ #endif
+ 
+ /*
+@@ -254,7 +256,7 @@
+ 
+ #if wxUSE_COMBOBOX
+ #undef wxUSE_COMBOBOX
+-#define wxUSE_COMBOBOX 0
++#define wxUSE_COMBOBOX 1
+ #endif
+ 
+ 
+@@ -268,7 +270,7 @@
+ 
+ #if wxUSE_CLIPBOARD
+ #undef wxUSE_CLIPBOARD
+-#define wxUSE_CLIPBOARD 0
++#define wxUSE_CLIPBOARD 1
+ #endif // wxUSE_CLIPBOARD
+ 
+ /*
+@@ -278,10 +280,7 @@
+ #endif // wxUSE_GLCANVAS
+ */
+ 
+-#if wxUSE_COLOURDLG
+-#undef wxUSE_COLOURDLG
+-#define wxUSE_COLOURDLG 0
+-#endif // wxUSE_COLOURDLG
++/* Orca-iOS-ipa: wxUSE_COLOURDLG kept enabled */
+ 
+ // iphone has a toolbar that is a regular UIView
+ 
+@@ -301,12 +300,12 @@
+ 
+ #if wxUSE_INFOBAR
+ #undef wxUSE_INFOBAR
+-#define wxUSE_INFOBAR 0
++#define wxUSE_INFOBAR 1
+ #endif
+ 
+ #if wxUSE_FILE_HISTORY
+ #undef wxUSE_FILE_HISTORY
+-#define wxUSE_FILE_HISTORY 0
++#define wxUSE_FILE_HISTORY 1
+ #endif
+ 
+ #if wxUSE_NOTIFICATION_MESSAGE
+@@ -329,7 +328,7 @@
+ 
+ #if wxUSE_DATAOBJ
+ #undef wxUSE_DATAOBJ
+-#define wxUSE_DATAOBJ 0
++#define wxUSE_DATAOBJ 1
+ #endif
+ 
+ #if wxUSE_UIACTIONSIMULATOR
+@@ -369,6 +368,26 @@
+ 
+ #endif // wxUSE_GUI
+ 
++
++#ifndef wxDEFAULT_BUTTON_MARGIN
++#define wxDEFAULT_BUTTON_MARGIN 4
++#endif
++#undef wxUSE_WEBVIEW
++#define wxUSE_WEBVIEW 1
++/* Orca-iOS: real wx/webview.h + common impl are compiled, but no platform
++   backend exists on iPhone yet (step 5 = WKWebView). Force all backends off
++   so webview.cpp registers no factories and wxWebView::New returns NULL. */
++#undef wxUSE_WEBVIEW_WEBKIT
++#define wxUSE_WEBVIEW_WEBKIT 0
++#undef wxUSE_WEBVIEW_WEBKIT2
++#define wxUSE_WEBVIEW_WEBKIT2 0
++#undef wxUSE_WEBVIEW_IE
++#define wxUSE_WEBVIEW_IE 0
++#undef wxUSE_WEBVIEW_EDGE
++#define wxUSE_WEBVIEW_EDGE 0
++#undef wxUSE_WEBVIEW_CHROMIUM
++#define wxUSE_WEBVIEW_CHROMIUM 0
++
+ #endif
+     /* _WX_OSX_IPHONE_CHKCONF_H_ */
+ 
