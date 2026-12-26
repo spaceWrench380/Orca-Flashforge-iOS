@@ -1,0 +1,37 @@
+diff --git a/deps/Boost/Boost.cmake b/deps/Boost/Boost.cmake
+index bdd8018..5c2eed8 100644
+--- a/deps/Boost/Boost.cmake
++++ b/deps/Boost/Boost.cmake
+@@ -28,6 +28,11 @@ orcaslicer_add_cmake_project(Boost
+     ${_options}
+     URL "https://github.com/boostorg/boost/releases/download/boost-1.84.0/boost-1.84.0.tar.gz"
+     URL_HASH SHA256=4d27e9efed0f6f152dc28db6430b9d3dfb40c0345da7342eaa5a987dde57bd95
++    # CMake >= 4.5 rejects Boost.Locale 1.84's source_group(TREE
++    # ".../include/boost/locale" ...) because sources_inc also contains the
++    # sibling include/boost/locale.hpp, which is not under that prefix.
++    # Broaden the TREE root to include/boost (IDE grouping only).
++    PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/fix-boost-locale-source-group.cmake
+     LIST_SEPARATOR |
+     CMAKE_ARGS
+         -DBOOST_EXCLUDE_LIBRARIES:STRING=contract|fiber|numpy|stacktrace|wave|test
+diff --git a/deps/Boost/fix-boost-locale-source-group.cmake b/deps/Boost/fix-boost-locale-source-group.cmake
+new file mode 100644
+index 0000000..d8e8c64
+--- /dev/null
++++ b/deps/Boost/fix-boost-locale-source-group.cmake
+@@ -0,0 +1,15 @@
++# Run by ExternalProject PATCH_COMMAND with cwd = extracted Boost source.
++# CMake >= 4.5: source_group(TREE <dir>) errors if any listed file is not
++# under <dir>. Boost.Locale 1.84 lists include/boost/locale.hpp alongside
++# include/boost/locale/* under TREE ".../include/boost/locale".
++set(_f "libs/locale/CMakeLists.txt")
++file(READ "${_f}" _s)
++if(_s MATCHES "include/boost\" PREFIX \"headers\"")
++  message(STATUS "Boost.Locale source_group already fixed")
++elseif(_s MATCHES "include/boost/locale\" PREFIX \"headers\"")
++  string(REPLACE "include/boost/locale\" PREFIX \"headers\"" "include/boost\" PREFIX \"headers\"" _s "${_s}")
++  file(WRITE "${_f}" "${_s}")
++  message(STATUS "Patched Boost.Locale source_group TREE root for CMake >= 4.5")
++else()
++  message(FATAL_ERROR "Boost.Locale source_group line not found in ${_f}")
++endif()
