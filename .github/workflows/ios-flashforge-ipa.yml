@@ -34,11 +34,9 @@ on:
       ios_min:
         required: false
         default: "26.0"
-      # Only needed if the default image stops carrying an Xcode with the iOS 26
-      # SDK; the "Select Xcode" step below fails loudly and names this input.
-      runner:
-        required: false
-        default: "macos-15"
+      # Runner is pinned to standard macos-15 in the job below on purpose:
+      # standard runners are free/unlimited in public repos, larger runners
+      # bill. Do not re-add a runner input.
       flashforge_ref:
         description: "Orca-Flashforge ref for profile injection"
         required: false
@@ -64,7 +62,7 @@ concurrency:
 jobs:
   device:
     name: Orca-Flashforge for iPhone/iPad (device)
-    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 360
 
     env:
@@ -89,7 +87,7 @@ jobs:
       # an older SDK and iOS quietly renders the app in compatibility mode.
       #
       # Fails in under a minute if no such Xcode is installed, and prints what
-      # there is so the next dispatch can pick a runner image with `runner:`.
+      # there is. Runner stays pinned to standard macos-15 (billing safety).
       - name: Select Xcode with the iOS 26 SDK
         run: |
           set -euo pipefail
@@ -101,7 +99,7 @@ jobs:
           SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "selected $NEWEST, iOS SDK $SDK_VER"
           if [ "${SDK_VER%%.*}" -lt 26 ]; then
-            echo "::error::Newest Xcode here has iOS SDK $SDK_VER; Liquid Glass needs 26 or newer. Re-dispatch with runner: macos-26."
+            echo "::error::Newest Xcode here has iOS SDK $SDK_VER; Liquid Glass needs 26 or newer. The macos-15 image no longer carries it - workflow needs a deliberate runner update (standard runners only, billing safety)."
             exit 1
           fi
           # Into the deps cache key. CMake reconfigures and rebuilds the whole
